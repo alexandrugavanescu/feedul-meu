@@ -1,0 +1,86 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Testează scriptul de filtrare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Teste
+        working-directory: tests
+        run: |
+          npm ci
+          node filter.test.js
+
+  build:
+    name: Construiește aplicația (.ipa)
+    needs: test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versiunea Xcode
+        run: xcodebuild -version
+
+      - name: Instalează XcodeGen
+        run: brew install xcodegen
+
+      - name: Generează proiectul Xcode
+        run: xcodegen generate
+
+      - name: Compilează (fără semnătură; AltStore o semnează pe telefon)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project FeedulMeu.xcodeproj \
+            -target FeedulMeu \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Release-iphoneos/FeedulMeu.app
+
+      - name: Avertismente Swift
+        if: always()
+        run: |
+          grep -E "\.swift:[0-9]+:[0-9]+: (warning|error):" build.log | sort -u || echo "niciunul"
+
+      - name: Împachetează .ipa
+        run: |
+          APP=build/Release-iphoneos/FeedulMeu.app
+          test -f "$APP/filter.js"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry FeedulMeu.ipa Payload
+          ls -la FeedulMeu.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FeedulMeu
+          path: FeedulMeu.ipa
+
+      - name: Publică pe pagina de Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Feedul Meu (build ${{ github.run_number }})
+          files: FeedulMeu.ipa
+          make_latest: "true"
+          body: |
+            Descarcă FeedulMeu.ipa pe iPhone și deschide-l cu AltStore.
+            Link care arată mereu spre ultima versiune:
+            https://github.com/${{ github.repository }}/releases/latest/download/FeedulMeu.ipa
